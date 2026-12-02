@@ -8,6 +8,41 @@
 纯插件实现，不需要任何宿主补丁，全部能力通过 ZCode 的 `PermissionRequest`
 与 `Stop` 两个 hook 完成。
 
+## 实机效果
+
+审批 Toast、完成通知、通知内直接输入的实际效果，见
+[DSH 版审批浮窗的演示](https://github.com/cocoupup/dsh-approval-float)——
+同一套交互与通知样式，ZCode 版表现一致。
+
+## 用 AI 安装 / 卸载
+
+把下面的提示词整段发给 ZCode 里的 AI 即可。
+
+**安装**
+
+```text
+帮我把 https://github.com/cocoupup/ZCode-approval-float 这个插件装到我的 ZCode 上：
+1. 克隆仓库到本地一个固定目录，把路径告诉我；
+2. 引导我在 ZCode 的插件市场里添加本地市场，目录选仓库里的 plugins；
+3. 安装 ZCode Approval Float（当前 0.2.0）；
+4. 确认 %USERPROFILE%\.zcode\cli\config.json 里有 "hooks": { "enabled": true }，
+   没有就加上，并告诉我需要重启哪些东西；
+5. 运行 tools\toast-test.ps1 -Action register 和 -Action status，确认 registered True；
+6. 提醒我新开一个会话，并告诉我如何用 tools\control.ps1 -Mode toast 打开审批浮窗。
+```
+
+**卸载**
+
+```text
+帮我把 ZCode Approval Float 从这台机器上彻底卸载：
+1. 运行 tools\toast-test.ps1 -Action audit，把残留清单列给我；
+2. 运行 tools\toast-test.ps1 -Action uninstall -DryRun，先确认删除计划；
+3. 我确认后运行 tools\toast-test.ps1 -Action uninstall 真删；
+4. 再跑一次 -Action audit，确认每行都是 absent；
+5. 告诉我怎么从 ZCode 插件市场移除这个插件。
+保留日志就加 -KeepLogs。
+```
+
 ## 入口
 
 实现细节、真机记录、踩过的坑、后续计划都在 [HANDOVER.md](HANDOVER.md)。

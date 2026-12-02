@@ -787,7 +787,10 @@ powershell -NoProfile -File tools\control.ps1 -Mode native   # 看完切回
   上传只用它，旧历史（含本机路径）不会离开这台机器。
 - 代码 MIT（`LICENSE`）；`assets\zcode-toast.ico` 派生自 ZCode 应用图标，仅作来源标识，
   README 已注明不在 MIT 范围内、收到异议即换图。
-- git 未连远程；本机没有 `gh`。建议开 Issue 跟踪 §9 的未验证项。
+- 远程：`https://github.com/cocoupup/ZCode-approval-float`（公开）。远端 `main` = `publish`
+  的单提交快照；后续更新在 `publish` 上追加提交再 push，**不要重建孤儿提交**（否则要 force）。
+  本地 `main` 是带历史的开发指针，别强推它。
+- 本机没有 `gh`。建议开 Issue 跟踪 §9 的未验证项。
 
 ---
 
