@@ -1,0 +1,8 @@
+# Windows / 编辑器
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# 日志与临时产物（运行数据本应在 %LOCALAPPDATA%\zcode-approval-float）
+*.log
+*.tmp

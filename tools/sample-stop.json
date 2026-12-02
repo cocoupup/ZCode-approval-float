@@ -1,0 +1,9 @@
+{
+  "agent_type": "main",
+  "hook_event_name": "Stop",
+  "permission_mode": "build",
+  "session_id": "session-sample-0002",
+  "transcript_path": "C:\\Users\\sample\\AppData\\Local\\Temp\\zcode-hook-sample\\transcript.jsonl",
+  "last_assistant_message": "P2 的 Stop hook 已经接上了。\n\n改动三处：stop-notify.ps1 新增、hooks.json 注册 Stop、Show-ZafToast 增加 -NoLaunch。离线用例全部通过，真机还要新开会话才加载 hooks.json。",
+  "stop_hook_active": false
+}

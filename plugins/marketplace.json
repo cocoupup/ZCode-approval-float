@@ -1,0 +1,19 @@
+{
+  "name": "dev-zcode-approval-float",
+  "plugins": [
+    {
+      "name": "zcode-approval-float",
+      "source": "./zcode-approval-float",
+      "version": "0.2.0",
+      "description": "Routes ZCode permission requests and task-completion notices to Windows toasts when the ZCode window is not in the foreground. Three-button approvals, quick replies, and a clean uninstall.",
+      "displayName": "ZCode Approval Float",
+      "displayName_i18n": {
+        "zh-CN": "ZCode 审批浮窗"
+      },
+      "description_i18n": {
+        "zh-CN": "ZCode 不在前台时，把审批与任务完成通知转成带按钮的 Windows Toast；支持快捷回复与彻底卸载"
+      },
+      "category": "productivity"
+    }
+  ]
+}

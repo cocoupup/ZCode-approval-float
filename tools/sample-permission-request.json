@@ -1,0 +1,22 @@
+{
+  "agent_type": "main",
+  "hook_event_name": "PermissionRequest",
+  "permission_mode": "build",
+  "session_id": "session-sample-0001",
+  "transcript_path": "C:\\Temp\\zcode-hook-transcript.jsonl",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "npm test",
+    "description": "Run the unit test suite"
+  },
+  "tool_use_id": "toolu_sample_0001",
+  "permission_suggestions": [
+    {
+      "type": "addRules",
+      "behavior": "allow",
+      "rules": [
+        { "toolName": "Bash", "ruleContent": "npm test" }
+      ]
+    }
+  ]
+}
