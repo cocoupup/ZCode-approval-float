@@ -137,8 +137,68 @@ std::wstring BuildUri(const wchar_t* invokedArgs,
   return uri;
 }
 
-bool RecordAction(const std::wstring& uri) {
-  if (uri.empty()) {
+std::wstring QueryParam(const std::wstring& uri, const wchar_t* name) {
+  std::wstring key = std::wstring(name) + L"=";
+  size_t at = uri.find(key);
+  if (at == std::wstring::npos) return std::wstring();
+  at += key.size();
+  size_t end = uri.find(L'&', at);
+  if (end == std::wstring::npos) end = uri.size();
+  return uri.substr(at, end - at);
+}
+
+// With a CustomActivator registered, the shell routes *every* toast activation
+// here - including a click on the notification body. The body carries
+// launch="...://open?open=1&session=...", and that click must raise the ZCode
+// window, which the protocol handler cannot do because it never runs. So the
+// activator starts the same focus script the VBS handler would have started.
+void LaunchFocusWindow(const std::wstring& uri) {
+  std::wstring script = g_dataDir + L"\\focus-window.ps1";
+  if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    Log(L"focus: script missing");
+    return;
+  }
+
+  // Session ids are {A-Z a-z 0-9 - _}; anything else is dropped so the value
+  // cannot break out of the quoted command line.
+  std::wstring session;
+  std::wstring raw = QueryParam(uri, L"session");
+  for (size_t i = 0; i < raw.size(); ++i) {
+    wchar_t ch = raw[i];
+    bool safe = (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+                (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'_';
+    if (safe) session.push_back(ch);
+  }
+
+  wchar_t systemDir[MAX_PATH] = {};
+  if (GetSystemDirectoryW(systemDir, MAX_PATH) == 0) {
+    Log(L"focus: GetSystemDirectory failed");
+    return;
+  }
+  std::wstring command = L"\"" + std::wstring(systemDir) +
+                         L"\\WindowsPowerShell\\v1.0\\powershell.exe\""
+                         L" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden"
+                         L" -File \"" + script + L"\" -DataDir \"" + g_dataDir + L"\"";
+  if (!session.empty()) command += L" -SessionId \"" + session + L"\"";
+
+  STARTUPINFOW startInfo = {};
+  startInfo.cb = sizeof(startInfo);
+  startInfo.dwFlags = STARTF_USESHOWWINDOW;
+  startInfo.wShowWindow = SW_HIDE;
+  PROCESS_INFORMATION processInfo = {};
+  std::wstring mutableCommand = command;
+  if (!CreateProcessW(nullptr, &mutableCommand[0], nullptr, nullptr, FALSE,
+                      CREATE_NO_WINDOW, nullptr, nullptr, &startInfo,
+                      &processInfo)) {
+    Log(L"focus: CreateProcess failed err=" + std::to_wstring(GetLastError()));
+    return;
+  }
+  CloseHandle(processInfo.hThread);
+  CloseHandle(processInfo.hProcess);
+  Log(L"focus: launched session=" + session);
+}
+
+bool RecordAction(const std::wstring& uri) {  if (uri.empty()) {
     Log(L"activate: empty uri");
     return false;
   }
@@ -211,7 +271,9 @@ class Callback final : public INotificationActivationCallback {
     CoRevertToSelf();
     UNREFERENCED_PARAMETER(appUserModelId);
     Log(L"activate inputs=" + std::to_wstring(count));
-    if (!RecordAction(BuildUri(invokedArgs, data, count))) {
+    std::wstring uri = BuildUri(invokedArgs, data, count);
+    if (uri.find(L"open=1") != std::wstring::npos) LaunchFocusWindow(uri);
+    if (!RecordAction(uri)) {
       return E_UNEXPECTED;
     }
     if (g_idleTimer != 0) KillTimer(nullptr, g_idleTimer);
@@ -278,11 +340,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   g_dataDir = Argument(argc, argv, L"-DataDir");
   std::wstring selfTest = Argument(argc, argv, L"-SelfTest");
   std::wstring selfTestToken = Argument(argc, argv, L"-SelfTestToken");
+  std::wstring selfTestOpen = Argument(argc, argv, L"-SelfTestOpen");
   LocalFree(argv);
 
   if (g_dataDir.empty()) return 2;
   g_actionsDir = g_dataDir + L"\\actions";
   g_logPath = g_dataDir + L"\\activator.log";
+
+  if (!selfTestOpen.empty()) {
+    // Mirrors Activate() for a body click, without COM: focus, then record.
+    std::wstring uri = selfTestOpen;
+    if (uri.rfind(kProtocolPrefix, 0) != 0) uri = std::wstring(kProtocolPrefix) + uri;
+    LaunchFocusWindow(uri);
+    RecordAction(uri);
+    return 0;
+  }
 
   if (!selfTest.empty()) {
     // Same path as a real click, without COM: used by tools\toast-test.ps1.

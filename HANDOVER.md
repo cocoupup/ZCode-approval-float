@@ -661,9 +661,22 @@ powershell -NoProfile -File tools\control.ps1 -Mode native   # 看完切回
 机制：`replies` 里 `ack: true` 的条目仍然占一个按钮和一个 `r=` 下标，但点击后 hook 只写
 `ack` 日志、不输出 `decision`，所以这一轮就是"已结束"。
 
-点**正文**（不是按钮）走 `zcode-approval-float://open?open=1&...`：协议 handler 先拉起
-`focus-window.ps1` 把 ZCode 窗口还原并前置，再（URL 带 token 时）写动作文件让等待中的 hook
-立刻返回。不带 token 的普通通知则只前置、不写文件，避免留下没人认领的孤儿 action。
+点**正文**（不是按钮）走 `zcode-approval-float://open?open=1&...`。**注意两个入口**：注册了
+COM 激活器时，AUMID 的 `CustomActivator` 会把**所有**点击（含正文）都送到激活器，协议 handler
+根本不会跑。所以激活器自己也调 `focus-window.ps1`，VBS 里的 `open=1` 分支只在没有激活器
+（未装 MSVC）时才是主路径。
+
+`focus-window.ps1` 负责把窗口弄回来看得见。三个坑串在一起，缺一个都会"日志成功但屏幕没变"：
+
+1. **最小化要先 `SW_RESTORE`**。`IsWindowVisible` 对最小化窗口返回 **true**，所以"不可见才恢复"的
+   写法会直接跳过还原，窗口一直躺在 -32000，而 `SetForegroundWindow` 依然算成功。
+2. **托盘隐藏要 `SetWindowPos(SWP_SHOWWINDOW)` 兜底**。`SW_SHOW` 对 Electron 的隐藏窗口不一定生效。
+3. **判定必须"可见 && 非最小化 && 前台"三者同时成立**。前两个单独看都会给出假成功；
+   隐藏/最小化的窗口都可能被 `GetForegroundWindow` 返回。
+
+顺序：`SW_RESTORE`（若最小化）→ `SW_SHOW`/`SetWindowPos`（若不可见）→
+`SetWindowPos(HWND_TOP)` 压到非置顶带最上层（全屏视频会盖住）→ `SetForegroundWindow`，
+失败再依次用 ALT 敲击、`AttachThreadInput`、`SwitchToThisWindow`。
 
 离线验收（`tools\stop-notify-test.ps1`）：
 
@@ -675,6 +688,8 @@ powershell -NoProfile -File tools\control.ps1 -Mode native   # 看完切回
 | `-Action open` | 无 decision，`notify.log` 有 `opened` PASS |
 | `-Action inline` | `reason=继续，用方案B` PASS |
 | 真实协议 `zcode-approval-float://open?open=1&session=…` | `focus.log: focused ok=true`，无残留 action |
+| 隐藏窗口（模拟托盘）+ 激活器 `-SelfTestOpen` | 前置前 `vis=false`，前置后 `vis=true` 且为前台，`ok=true` |
+| 最小化 + 激活器 `-SelfTestOpen` | 前置前 `min=true fg=false`，前置后 `min=false fg=true`，`ok=true` |
 
 踩到的坑：`ConvertFrom-ZafActionUrl` 原来只认 `allow/allow-session/reject/reply` 四个 host，
 `open` 直接返回 `$null`，于是正文点击既没被消费、hook 还要等满 `replyWaitMs`；而测试脚本
@@ -729,6 +744,12 @@ powershell -NoProfile -File tools\control.ps1 -Mode native   # 看完切回
 16. **`Add-Type` 空类会警告**"未定义公共方法或属性"，污染输出；用脚本作用域布尔量做标记。
     另见 §7.7 撞墙 1：**托管类不能当 COM LocalServer**——`CoRegisterClassObject` 成功但激活
     调用到不了 `CreateInstance`，必须原生 exe。
+16b. **注册了 `CustomActivator` 后，Toast 的所有激活都会送到激活器**，包括点正文（launch）。
+   协议 handler 不会执行，所以任何"点通知要做什么"的逻辑都必须同时在激活器里实现一遍，
+   否则现象是"点击有反应（动作文件写了）但界面没动"（2026-12-05 实际踩到）。
+16c. **隐藏窗口的前台判定不可信**：窗口 `WS_VISIBLE` 为假时 `GetForegroundWindow` 仍可能返回它，
+   于是 `SetForegroundWindow` 返回成功、检查也通过，但用户什么也看不到。判定要"可见 && 前台"，
+   并且用 `SW_SHOW` → `SetWindowPos(SWP_SHOWWINDOW)` 两级把窗口真正显示出来。
 
 ### 8.4 诊断类
 
