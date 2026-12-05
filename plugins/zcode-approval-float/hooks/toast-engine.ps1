@@ -331,31 +331,44 @@ function Register-ZafToastApp {
             # that changes when the plugin is reinstalled.
             Copy-Item -LiteralPath $inputSource -Destination $inputScript -Force
         }
+        $focusSource = Join-Path $PSScriptRoot 'focus-window.ps1'
+        $focusScript = Join-Path $script:ZafDataDir 'focus-window.ps1'
+        if (Test-Path -LiteralPath $focusSource) {
+            Copy-Item -LiteralPath $focusSource -Destination $focusScript -Force
+        }
         $vbs = @"
 Option Explicit
-Dim fso, sh, url, dir, name, f, logFile, token, k, amp
+Dim fso, sh, url, dir, name, f, logFile, token, k, amp, focusScript
 If WScript.Arguments.Count = 0 Then WScript.Quit 0
 url = WScript.Arguments(0)
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 dir = "$actionsDir"
+focusScript = "$focusScript"
 If Not fso.FolderExists(dir) Then fso.CreateFolder dir
 Set logFile = fso.OpenTextFile("$logPath", 8, True, 0)
 logFile.WriteLine Now & " " & url
 logFile.Close
+k = InStr(url, "token=")
+If k > 0 Then
+  token = Mid(url, k + 6)
+  amp = InStr(token, "&")
+  If amp > 0 Then token = Left(token, amp - 1)
+End If
 ' "回复…" click: open the input dialog instead of answering. The dialog writes
 ' the real answer file itself, so nothing is recorded here.
 If InStr(url, "input=1") > 0 Then
-  k = InStr(url, "token=")
-  If k > 0 Then
-    token = Mid(url, k + 6)
-    amp = InStr(token, "&")
-    If amp > 0 Then token = Left(token, amp - 1)
-  End If
   If Len(token) > 0 Then
     sh.Run """powershell.exe"" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""$inputScript"" -Token """ & token & """", 0, False
   End If
   WScript.Quit 0
+End If
+' Body click: raise the ZCode window. When the URL carries a token a hook is
+' waiting, and that hook also needs the action file to stop waiting and take
+' the toast down - so only the token-less case quits here.
+If InStr(url, "open=1") > 0 Then
+  sh.Run """powershell.exe"" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & focusScript & """", 0, False
+  If Len(token) = 0 Then WScript.Quit 0
 End If
 Randomize
 name = dir & "\" & CStr(Int(Timer() * 1000)) & "-" & CStr(Int(Rnd() * 100000)) & ".url"
@@ -442,6 +455,7 @@ function Get-ZafRuntimeArtifacts {
     $items = @(
         @{ Name = 'approval-handler.vbs'; Kind = 'file'; Why = 'protocol handler' },
         @{ Name = 'reply-input.ps1';      Kind = 'file'; Why = 'reply dialog copy' },
+        @{ Name = 'focus-window.ps1';     Kind = 'file'; Why = 'body-click focus helper copy' },
         @{ Name = 'watch.vbs';            Kind = 'file'; Why = 'sweeper launcher' },
         @{ Name = 'zcode-toast.ico';      Kind = 'file'; Why = 'toast app icon' },
         @{ Name = 'ZafToastActivator.exe'; Kind = 'file'; Why = 'toast input activator' },
@@ -464,7 +478,7 @@ function Get-ZafRuntimeArtifacts {
 
 function Get-ZafRuntimeLogs {
     $dir = $script:ZafDataDir
-    foreach ($name in @('probe.log', 'notify.log', 'toast.log', 'actions.log', 'activator.log')) {
+    foreach ($name in @('probe.log', 'notify.log', 'toast.log', 'actions.log', 'activator.log', 'focus.log')) {
         [pscustomobject]@{ Name = $name; Path = (Join-Path $dir $name); Kind = 'log'; Why = 'log' }
     }
 }
@@ -682,9 +696,9 @@ function Show-ZafToast {
         # button" or as a URL written by the reply dialog - never as text typed
         # into the toast itself (verified 2026-12-02).
         [object[]]$Choices,
-        # Notification-only toasts (P2) must not activate the protocol handler:
-        # with no buttons, clicking the body would otherwise record an action
-        # file that no hook is waiting for.
+        # Clicking the body opens -OpenUrl (protocol activation). Pass
+        # "...://open?open=1" and the handler raises the ZCode window; add a
+        # token when a hook is waiting, so that click also releases the hook.
         [switch]$NoLaunch,
 
         # Inline input (P3b). Windows delivers the typed text only to a button
@@ -747,7 +761,9 @@ function Show-ZafToast {
 
         $launchAttr = ''
         if (-not $NoLaunch) {
-            $launchUrl = if ($OpenUrl) { $OpenUrl } else { "$($script:ZafToastProtocol)://open" }
+            # open=1 routes the click to focus-window.ps1; without it the
+            # handler would write an action file nobody consumes.
+            $launchUrl = if ($OpenUrl) { $OpenUrl } else { "$($script:ZafToastProtocol)://open?open=1" }
             $launchAttr = ' launch="' + (XmlEscape $launchUrl) + '"'
         }
         $xml = '<toast scenario="' + $Scenario + '"' + $launchAttr + '>' + $visual + $audio + $actions + '</toast>'
@@ -942,7 +958,7 @@ function New-ZafToken {
 
 function Get-ZafActionUrl {
     param(
-        [Parameter(Mandatory = $true)][ValidateSet('allow', 'allow-session', 'reject', 'reply')][string]$Action,
+        [Parameter(Mandatory = $true)][ValidateSet('allow', 'allow-session', 'reject', 'reply', 'open')][string]$Action,
         [Parameter(Mandatory = $true)][string]$Token
     )
     return "$($script:ZafToastProtocol)://$Action" + "?token=$Token"
@@ -963,13 +979,14 @@ function ConvertFrom-ZafActionUrl {
     if ($uri.Scheme -ne $script:ZafToastProtocol) { return $null }
 
     $action = $uri.Host.ToLowerInvariant()
-    if ($action -notin @('allow', 'allow-session', 'reject', 'reply')) { return $null }
+    if ($action -notin @('allow', 'allow-session', 'reject', 'reply', 'open')) { return $null }
 
     # Collect every parameter; callers pick the ones they care about.
     #   token  identifies the waiting hook
     #   r      which reply button was clicked (0-based)
     #   reply  literal answer, written by the reply dialog
     #   input  set when the click should open the dialog instead of answering
+    #   open   set when the click landed on the body (focus ZCode, no answer)
     $params = @{}
     foreach ($pair in ($uri.Query.TrimStart('?') -split '&')) {
         if (-not $pair) { continue }

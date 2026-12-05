@@ -57,6 +57,7 @@ powershell -NoProfile -File tools\toast-test.ps1 -Action audit           # 注�
 plugins\zcode-approval-float\hooks\permission-probe.ps1   # 审批 hook 入口，7 种模式
 plugins\zcode-approval-float\hooks\stop-notify.ps1        # 完成通知 + 快捷回复
 plugins\zcode-approval-float\hooks\reply-input.ps1        # 「回复…」弹出的小输入框
+plugins\zcode-approval-float\hooks\focus-window.ps1       # 点通知正文 → 恢复并前置 ZCode 窗口
 plugins\zcode-approval-float\hooks\foreground.ps1         # 前台判定（纯库）
 plugins\zcode-approval-float\hooks\toast-engine.ps1       # Toast / 注册 / 决策会合（纯库）
 plugins\zcode-approval-float\hooks\toast-sweeper.ps1      # 孤儿 Toast 看护（任务计划宿主）
@@ -206,6 +207,7 @@ hook 读 stdin → 门控（ZCode 在前台就退出）→ 投递通知
     hooks\permission-probe.ps1                     # 审批入口，7 种模式
     hooks\stop-notify.ps1                          # 完成通知 + 快捷回复
     hooks\reply-input.ps1                          # 「回复…」文本框
+    hooks\focus-window.ps1                         # 点正文 → 前置 ZCode（注册时复制，VBS 调用）
     hooks\foreground.ps1                           # 前台判定（纯库）
     hooks\toast-engine.ps1                         # Toast/注册/会合（纯库）
     hooks\toast-sweeper.ps1                        # 孤儿 Toast 看护（任务计划宿主）
@@ -231,8 +233,10 @@ hook 读 stdin → 门控（ZCode 在前台就退出）→ 投递通知
   actions\       # 每个点击一个 <随机>.url，被对应 hook 认领后删除
   pending\       # 每条待审批一个 <tag>.json（hookPid + 启动时间 + 过期时间）
   watch.vbs      # 任务计划启动器（按需生成）
-  approval-handler.vbs   # 协议 handler（注册时生成，含「回复…」分支）
+  approval-handler.vbs   # 协议 handler（注册时生成；含 input=1 / open=1 两个分支）
   reply-input.ps1        # 文本框脚本副本（注册时复制，供 VBS 调用）
+  focus-window.ps1       # 前置窗口脚本副本（注册时复制，供 VBS 调用）
+  focus.log      # 点正文的记录：focused / no-window / focus-error
   zcode-toast.ico        # 图标副本（注册时复制，IconUri 指向它）
   ZafToastActivator.exe  # 内嵌输入激活器（注册时由 cpp 编译，CLSID 的 LocalServer32）
   activator.log  # 激活器日志：main-start / activate / recorded
@@ -356,7 +360,7 @@ powershell -NoProfile -File tools\control.ps1 -Mode toast -WaitMs 360000
   "maxBodyChars": 160,
   "replies": [
     { "label": "继续", "text": "继续" },
-    { "label": "解释一下", "text": "请把刚才的改动解释一下" },
+    { "label": "知道了", "ack": true },
     { "label": "重做", "text": "刚才的结果不对，换个思路重做" }
   ]
 }
@@ -369,6 +373,7 @@ powershell -NoProfile -File tools\control.ps1 -Mode toast -WaitMs 360000
 | `reply` | `true` 时通知带按钮，点击后会话续跑；**默认关**，因为每轮最多多等 `replyWaitMs` |
 | `replyWaitMs` | 等点击/输入的时长 |
 | `replyInput` | `false` 时不显示「回复…」，只留固定按钮 |
+| `replies[].ack` | `true` 表示该按钮只关通知、**不产生任何消息**（缺省的「知道了」） |
 | `always` | 跳过前台门控，只用于测试 |
 | `replies` | 固定按钮的文案与对应的话 |
 | `maxBodyChars` | 通知正文截断长度（缺省 160） |
@@ -649,6 +654,38 @@ powershell -NoProfile -File tools\control.ps1 -Mode native   # 看完切回
 
 ---
 
+### 7.8 通知按钮语义与正文跳转（2026-12-05，0.2.1）
+
+三个按钮：**继续 / 知道了 / 重做**。中间那个是"确认收到"，点完通知消失，会话不会再跑一轮。
+
+机制：`replies` 里 `ack: true` 的条目仍然占一个按钮和一个 `r=` 下标，但点击后 hook 只写
+`ack` 日志、不输出 `decision`，所以这一轮就是"已结束"。
+
+点**正文**（不是按钮）走 `zcode-approval-float://open?open=1&...`：协议 handler 先拉起
+`focus-window.ps1` 把 ZCode 窗口还原并前置，再（URL 带 token 时）写动作文件让等待中的 hook
+立刻返回。不带 token 的普通通知则只前置、不写文件，避免留下没人认领的孤儿 action。
+
+离线验收（`tools\stop-notify-test.ps1`）：
+
+| 用例 | 结果 |
+| --- | --- |
+| `-Action reply -ReplyIndex 0` | `reason=继续` PASS |
+| `-Action ack -ReplyIndex 1` | 无 decision，`notify.log` 有 `ack` PASS |
+| `-Action reply -ReplyIndex 2` | `reason=刚才的结果不对…` PASS |
+| `-Action open` | 无 decision，`notify.log` 有 `opened` PASS |
+| `-Action inline` | `reason=继续，用方案B` PASS |
+| 真实协议 `zcode-approval-float://open?open=1&session=…` | `focus.log: focused ok=true`，无残留 action |
+
+踩到的坑：`ConvertFrom-ZafActionUrl` 原来只认 `allow/allow-session/reject/reply` 四个 host，
+`open` 直接返回 `$null`，于是正文点击既没被消费、hook 还要等满 `replyWaitMs`；而测试脚本
+"stdout 为空即 PASS"会把这种超时判成通过。现在 host 白名单加了 `open`，并且 ack/open 用例
+改成必须看到对应的日志事件才算通过（§8.4-23 的同类"假通过"）。
+
+已知边界：ZCode 没有定位到单个会话的深链接，所以"跳转到对应会话"实际是**恢复主窗口**，
+会话 id 只记进 `focus.log`。要做真正的按会话定位，只能加 UI 自动化，代价与稳定性都不划算。
+
+---
+
 ## 8. 踩过的坑
 
 ### 8.1 部署类（会让你误判"功能没生效"）
@@ -734,7 +771,10 @@ powershell -NoProfile -File tools\control.ps1 -Mode native   # 看完切回
 - 只对会弹审批的权限模式有效（`yolo` 什么都不触发）。
 - 快捷回复的"自由文本"优先在 Toast 内直接输入，这条路需要本机有 MSVC 工具链（注册时编译
   激活器）；没有时自动退回小弹窗（§7.7）。
-- `reply` 开启后，每轮结束最多延后 `replyWaitMs` 才算真正结束。
+- `reply` 开启后，每轮结束最多延后 `replyWaitMs` 才算真正结束。点通知正文或「知道了」会
+  立刻结束这次等待（§7.8）。
+- **正文点击只能回到 ZCode 主窗口，不能定位到具体会话**：ZCode 没有按会话跳转的深链接。
+  会话 id 记进 `focus.log`，等运行时提供深链接后只需改 `focus-window.ps1`。
 
 **未验证**
 
@@ -777,8 +817,9 @@ powershell -NoProfile -File tools\control.ps1 -Mode native   # 看完切回
 ### 10.2 待定的产品决策
 
 - **`reply` 要不要默认开**：开了每轮最多多等 60 秒，换来"回来点一下就能继续"。
-  当前默认关，建议先手动开几天再定。
-- 按钮文案（继续 / 解释一下 / 重做）与是否保留「回复…」，都在 `notify.json` 里改。
+  当前默认关，建议先手动开几天再定。注意点正文会立刻结束等待（§7.8），不必等满。
+- 按钮文案（继续 / 知道了 / 重做）与是否保留「回复…」，都在 `notify.json` 里改。
+  中间那个建议保留 `ack` 语义，不要改成会发消息的按钮。
 
 ### 10.3 工程项
 
@@ -794,19 +835,19 @@ powershell -NoProfile -File tools\control.ps1 -Mode native   # 看完切回
 
 ---
 
-## 11. 机器当前状态（2026-12-02 17:12）
+## 11. 机器当前状态（2026-12-05 13:50）
 
 | 项目 | 状态 |
 | --- | --- |
 | ZCode | 运行中（`zcode.cjs` 构建 2026-11-30 21:30，即 §2 前提所用运行时） |
 | 插件 | `zcode-approval-float@dev-zcode-approval-float` 已安装并启用 |
-| 版本 | 已装 `0.2.0`（`installed_plugins.json` 16:39 更新，副本 11 文件与工程源 `diff -r` 无差异）；市场快照同为 0.2.0；旧 `0.1.0` 目录暂留（本文件写作时的会话仍绑定它） |
+| 版本 | 工程源与市场快照 = `0.2.1`；**已装副本仍在 `0.2.0` 目录**（文件已手工同步到 0.2.1 内容，只差 plugin.json 的版本号），界面重装后才会落到 `0.2.1`。旧 `0.1.0` / `0.2.0` 目录暂留 |
 | `hooks.json` | `PermissionRequest` 1800000 + `Stop` 90000 |
 | 探针模式 | `mode.json` = `{"mode":"toast","waitMs":1800000}`（16:43 真机启用；前台仍交还原生卡） |
-| 通知 | `notify.json` 存在：`reply:true`、`replyWaitMs:60000`、`replyInput:true`，三个固定按钮 + 「回复…」；`silent:false` |
+| 通知 | `notify.json`：`reply:true`、`replyWaitMs:60000`、`replyInput:true`，按钮为**继续 / 知道了(ack) / 重做** + 「回复…」；点正文把 ZCode 前置 |
 | 通知应用名 | DisplayName = **ZCode-Toast**（AUMID `zcode-approval-float`） |
 | 计划任务 | `ZCodeApprovalFloatWatch` 存在（最近一次审批测试按需重建，属设计行为） |
-| 运行时数据 | `pending\`、`actions\` 空；`approval-handler.vbs`、`reply-input.ps1`、`watch.vbs`、`zcode-toast.ico`、`ZafToastActivator.exe` 在位 |
+| 运行时数据 | `pending\`、`actions\` 空；`approval-handler.vbs`（含 `open=1` 分支）、`reply-input.ps1`、`focus-window.ps1`、`watch.vbs`、`zcode-toast.ico`、`ZafToastActivator.exe` 在位 |
 | 注册表 | AUMID（含 `IconUri`）与 `zcode-approval-float://` 协议已注册（`toast-test.ps1 -Action status` → `registered True`） |
 | 图标 | `IconUri` → `%LOCALAPPDATA%\zcode-approval-float\zcode-toast.ico`，Toast 头部显示 Z（截图确认） |
 | 内嵌输入 | `CustomActivator` = `{7C3E1B42-…}`，`CLSID\{…}\LocalServer32` → 数据目录的 `ZafToastActivator.exe`（180 KB）；16:24 真人点「发送」验收通过 |
@@ -858,3 +899,4 @@ powershell -NoProfile -File tools\control.ps1 -Mode native   # 看完切回
 | 12-02 16:39 | 界面重装完成：`0.2.0` 副本 11 文件与工程源逐字节一致，离线用例全 PASS |
 | 12-02 16:43 | 真机报障排查：审批无声是缺省 `native`（已切 `toast`）；完成通知缺按钮是 `reply` 默认关（已开，三按钮 + 内嵌输入离线 PASS）；修 `stop-notify-test` 的 `-ReplyIndex` 期望值需手填 `-ExpectText` 的误报 |
 | 12-02 17:10 | 发布准备：脱敏（用户名/本机路径）、删 `toast-reaper` 死代码、README 补「启用审批浮窗」、加 MIT 许可并注明图标来源；`main` ff 到分支最新，建 `publish` 孤儿单提交 |
+| 12-05 13:50 | 0.2.1：通知中间按钮改为「知道了」（`ack`，点了不发消息）；点通知正文恢复并前置 ZCode 窗口，同时释放等待中的 hook。新增 `focus-window.ps1`，handler VBS 加 `open=1` 分支；修 `ConvertFrom-ZafActionUrl` 不认 `open` 导致点击不被消费的 bug，测试脚本加 ack/open 用例并禁止"空 stdout 即通过" |

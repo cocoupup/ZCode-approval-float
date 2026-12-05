@@ -132,7 +132,7 @@ function Get-NotifyConfig {
         replyInput        = $true
         replies           = @(
             [ordered]@{ label = '继续'; text = '继续' }
-            [ordered]@{ label = '解释一下'; text = '请把刚才的改动解释一下' }
+            [ordered]@{ label = '知道了'; ack = $true }
             [ordered]@{ label = '重做'; text = '刚才的结果不对，换个思路重做' }
         )
     }
@@ -225,6 +225,13 @@ $baseExtra = @{
     session = $(if ($hookInput) { [string]$hookInput.session_id } else { '' })
     body    = $body
 }
+$sessionId = [string]$baseExtra.session
+
+# Body click: the handler raises the ZCode window. Carrying the token makes the
+# waiting hook consume the click immediately instead of sitting out replyWaitMs.
+$openArgs = 'open=1'
+if ($sessionId) { $openArgs += '&session=' + [uri]::EscapeDataString($sessionId) }
+$openUrl = "$($script:ZafToastProtocol)://open?$openArgs"
 
 Write-NotifyLog -Event 'start' -Extra $baseExtra
 
@@ -292,6 +299,9 @@ try {
         foreach ($item in @($config.replies)) {
             if ($index -ge 3) { break }
             if (-not $item) { continue }
+            # An "ack" entry dismisses the toast without answering: the hook
+            # gets a click, writes no decision and the turn stays finished.
+            if (-not $item.ack -and -not $item.text) { continue }
             $choices += @{
                 label = [string]$item.label
                 url   = (Get-ZafActionUrl -Action 'reply' -Token $token) + "&r=$index"
@@ -325,7 +335,7 @@ try {
             Title    = $title
             Body     = $body
             Tag      = $tag
-            NoLaunch = $true
+            OpenUrl  = ($openUrl + '&token=' + $token)
             Sound    = (-not $config.silent)
             Choices  = $choices
         }
@@ -355,10 +365,18 @@ try {
         [void](Remove-ZafToast -Tag $tag)
 
         $replyText = ''
-        if ($action -and $action.action -eq 'reply') {
+        $acknowledged = $false
+        $opened = $false
+        if ($action -and $action.action -eq 'open') {
+            # Body click: focus-window.ps1 already raised ZCode. Nothing to say.
+            $opened = $true
+            Write-NotifyLog -Event 'opened' -Extra @{ tag = $tag; session = $sessionId }
+        }
+        elseif ($action -and $action.action -eq 'reply') {
             if ($action.choice -match '^\d+$') {
                 $picked = @($config.replies)[[int]$action.choice]
-                if ($picked) { $replyText = [string]$picked.text }
+                if ($picked -and $picked.ack) { $acknowledged = $true }
+                elseif ($picked) { $replyText = [string]$picked.text }
             }
             elseif ($action.text) {
                 # Written by the reply dialog (reply-input.ps1).
@@ -366,19 +384,24 @@ try {
             }
         }
 
-        if ($replyText) {
+        if ($acknowledged) {
+            Write-NotifyLog -Event 'ack' -Extra @{ tag = $tag; session = $sessionId }
+        }
+        elseif ($replyText) {
             Write-NotifyLog -Event 'reply' -Extra @{ tag = $tag; chars = $replyText.Length; text = $replyText }
             # Top-level decision, not hookSpecificOutput: the runtime reads it
             # there and injects the text as hook context (U0c caps this at 3).
             [Console]::Out.Write((ConvertTo-ZafAsciiJson -Object ([ordered]@{ decision = 'block'; reason = $replyText })))
         }
-        else {
+        elseif (-not $opened) {
             Write-NotifyLog -Event 'reply-none' -Extra @{ tag = $tag; waitedMs = $waitMs }
         }
         exit 0
     }
 
-    $posted = Show-ZafToast -Title $title -Body $body -Tag $tag -NoLaunch -Sound:(-not $config.silent)
+    # Plain notice: no buttons, but the body still focuses ZCode. Without a
+    # token the handler stops after focusing, so nothing is left to clean up.
+    $posted = Show-ZafToast -Title $title -Body $body -Tag $tag -OpenUrl $openUrl -Sound:(-not $config.silent)
     Write-NotifyLog -Event 'posted' -Extra @{
         tag   = $tag
         ok    = $posted.ok

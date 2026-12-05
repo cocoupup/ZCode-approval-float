@@ -23,7 +23,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('dry', 'show', 'status', 'reply', 'inline')]
+    [ValidateSet('dry', 'show', 'status', 'reply', 'inline', 'ack', 'open')]
     [string]$Action = 'dry',
 
     [string]$DataDir,
@@ -63,10 +63,12 @@ $dataDir = Resolve-DataDir
 $notifyFile = Join-Path $dataDir 'notify.json'
 $notifyLog = Join-Path $dataDir 'notify.log'
 
-if ($Action -eq 'reply' -or $Action -eq 'inline') {
+if ($Action -eq 'reply' -or $Action -eq 'inline' -or $Action -eq 'ack' -or $Action -eq 'open') {
     # Runs the hook with -Reply, then plays the click. reply: one of the fixed
-    # buttons. inline: the toast's text box, routed through the real activator
-    # (-SelfTest drives the same URI assembly and file write as a real click).
+    # buttons. ack: the "知道了" button (dismiss, no continuation). open: a
+    # click on the body (focus ZCode, then let the hook exit). inline: the
+    # toast's text box, routed through the real activator (-SelfTest drives the
+    # same URI assembly and file write as a real click).
     $stamp = (Get-Date).ToString('HHmmss')
 
     # cmd redirection keeps the payload's UTF-8 bytes intact; piping through
@@ -108,6 +110,7 @@ if ($Action -eq 'reply' -or $Action -eq 'inline') {
     if (-not $token) { throw 'no reply toast token appeared' }
 
     $expect = $ExpectText
+    $expectSilent = ($Action -eq 'ack' -or $Action -eq 'open')
     $actions = Join-Path $dataDir 'actions'
 
     if ($Action -eq 'inline') {
@@ -136,19 +139,29 @@ if ($Action -eq 'reply' -or $Action -eq 'inline') {
     }
     else {
         if (-not (Test-Path -LiteralPath $actions)) { New-Item -ItemType Directory -Path $actions -Force | Out-Null }
-        if (-not $ExpectText) {
+        if (-not $ExpectText -and -not $expectSilent) {
             $expect = '继续'
             $notifyCfg = Join-Path $dataDir 'notify.json'
             if (Test-Path -LiteralPath $notifyCfg) {
                 try {
                     $n = Get-Content -LiteralPath $notifyCfg -Raw -Encoding UTF8 | ConvertFrom-Json
-                    if ($n.replies -and $n.replies.Count -gt $ReplyIndex) { $expect = [string]$n.replies[$ReplyIndex].text }
+                    if ($n.replies -and $n.replies.Count -gt $ReplyIndex) {
+                        $entry = $n.replies[$ReplyIndex]
+                        if ($entry.ack) { $expectSilent = $true } else { $expect = [string]$entry.text }
+                    }
                 } catch { }
             }
         }
+        if (-not (Test-Path -LiteralPath $actions)) { New-Item -ItemType Directory -Path $actions -Force | Out-Null }
         "token  : $token"
-        "button : #$ReplyIndex (expect: $expect)"
-        $url = "zcode-approval-float://reply/?token=$token&r=$ReplyIndex"
+        if ($Action -eq 'open') {
+            "body   : click opens ZCode, hook must exit without a decision"
+            $url = "zcode-approval-float://open?open=1&token=$token&session=session-sample-0002"
+        }
+        else {
+            "button : #$ReplyIndex (expect: $(if ($expectSilent) { 'dismiss, no reply' } else { $expect }))"
+            $url = "zcode-approval-float://reply/?token=$token&r=$ReplyIndex"
+        }
         Set-Content -LiteralPath (Join-Path $actions ("sim-" + $token.Substring(0, 8) + ".url")) -Value $url -Encoding ASCII
     }
 
@@ -162,6 +175,18 @@ if ($Action -eq 'reply' -or $Action -eq 'inline') {
         $obj = $stdout | ConvertFrom-Json
         "decoded: decision=$($obj.decision) reason=$($obj.reason)"
         if ($obj.decision -eq 'block' -and $obj.reason -eq $expect) { 'RESULT: PASS' } else { 'RESULT: FAIL mismatch' }
+    }
+    elseif ($expectSilent) {
+        # ack / body click: the turn stays finished, so no decision on stdout.
+        # Empty stdout alone would also match a hook that simply timed out and
+        # never saw the click, so require the matching log line.
+        $want = if ($Action -eq 'open') { '"event":"opened"' } else { '"event":"ack"' }
+        $saw = $false
+        if (Test-Path -LiteralPath $notifyLog) {
+            $saw = [bool](Get-Content -LiteralPath $notifyLog -Encoding UTF8 | Select-Object -Skip $skipLines |
+                Where-Object { $_.Contains($want) })
+        }
+        if ($saw) { 'RESULT: PASS (no decision, as expected)' } else { 'RESULT: FAIL hook never acknowledged the click' }
     }
     else {
         'RESULT: FAIL empty stdout'

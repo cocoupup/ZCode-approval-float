@@ -4,7 +4,7 @@
     {
       "name": "zcode-approval-float",
       "source": "./zcode-approval-float",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "description": "Routes ZCode permission requests and task-completion notices to Windows toasts when the ZCode window is not in the foreground. Three-button approvals, quick replies, and a clean uninstall.",
       "displayName": "ZCode Approval Float",
       "displayName_i18n": {

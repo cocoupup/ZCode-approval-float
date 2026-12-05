@@ -82,6 +82,11 @@ powershell -NoProfile -File tools\probe-toast-test.ps1 -Action allow
 powershell -NoProfile -File tools\stop-notify-test.ps1 -Action dry
 powershell -NoProfile -File tools\stop-notify-test.ps1 -Action show
 
+# 离线：三个按钮的语义（回复 / 只是关掉 / 点正文回 ZCode）
+powershell -NoProfile -File tools\stop-notify-test.ps1 -Action reply -ReplyIndex 0
+powershell -NoProfile -File tools\stop-notify-test.ps1 -Action ack   -ReplyIndex 1
+powershell -NoProfile -File tools\stop-notify-test.ps1 -Action open
+
 # 切换探针模式（native / allow / deny / control / dialog / toast / hold）
 powershell -NoProfile -File tools\control.ps1 -Mode native
 ```
@@ -94,7 +99,15 @@ powershell -NoProfile -File tools\control.ps1 -Mode native
 `%LOCALAPPDATA%\zcode-approval-float\notify.json`（可选，缺省即开启）：
 
 ```json
-{ "enabled": true, "always": false, "silent": false, "reply": false, "replyWaitMs": 60000 }
+{
+  "enabled": true, "always": false, "silent": false,
+  "reply": true, "replyWaitMs": 60000, "replyInput": true,
+  "replies": [
+    { "label": "继续", "text": "继续" },
+    { "label": "知道了", "ack": true },
+    { "label": "重做", "text": "刚才的结果不对，换个思路重做" }
+  ]
+}
 ```
 
 | 键 | 作用 |
@@ -102,16 +115,21 @@ powershell -NoProfile -File tools\control.ps1 -Mode native
 | `enabled` | `false` 完全关掉通知 |
 | `always` | 跳过前台判定，只用于测试 |
 | `silent` | `true` 静音（缺省带声音） |
-| `reply` | `true` 时通知带回复按钮（缺省「继续 / 解释一下 / 重做」）+ 输入框，点一下或输入后发送就继续跑 |
+| `reply` | `true` 时通知带回复按钮（缺省「继续 / 知道了 / 重做」）+ 输入框，点一下或输入后发送就继续跑 |
 | `replyWaitMs` | 等点击/输入的时长，超过就只当普通通知 |
-| `replies` | 按钮文案与对应的话，缺省「继续 / 解释一下 / 重做」 |
+| `replies` | 按钮文案与对应的话，缺省「继续 / 知道了 / 重做」 |
+| `replies[].ack` | `true` 表示这个按钮只是关掉通知，**不发送任何消息**；「知道了」就是这个类型 |
 | `replyInput` | `false` 时不显示输入框 / 「回复…」按钮（只留固定选项） |
 
 回复框优先用 Toast 自己的输入框（点「发送」就把文字送回会话）。这需要注册时用 MSVC 把
 `activator\ZafToastActivator.cpp` 编成激活器；机器上没有 VS Build Tools 时自动退回
 「回复…」小弹窗，功能不受影响。
 
-日志在同一个目录的 `notify.log`。
+**点通知正文**（不是按钮）会把 ZCode 窗口恢复到前台：最小化就还原，被遮住就置顶。
+点击同时会让等待中的 hook 立刻结束，不必等满 `replyWaitMs`。ZCode 目前没有可以定位到
+单个会话的深链接，所以这里只能恢复主窗口，会话 id 只记进日志。
+
+日志在同一个目录的 `notify.log`；点正文的记录在 `focus.log`。
 
 ## 第一次使用会发生什么
 
