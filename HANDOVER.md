@@ -678,6 +678,11 @@ COM 激活器时，AUMID 的 `CustomActivator` 会把**所有**点击（含正�
 `SetWindowPos(HWND_TOP)` 压到非置顶带最上层（全屏视频会盖住）→ `SetForegroundWindow`，
 失败再依次用 ALT 敲击、`AttachThreadInput`、`SwitchToThisWindow`。
 
+**实现位置与延迟**：这一整套在**激活器里用原生 C++ 做**（`FocusZCodeWindow`），不是再起一个
+PowerShell——`powershell.exe` 冷启动要 500ms 以上，用户能明显感到"点了半天才动"。实测原生
+32ms（激活器进程已在前台存在），含冷启动 110ms 左右。`focus-window.ps1` 保留给 VBS 回退路径
+（没装 MSVC、没有激活器时才会走到）。激活器空转保活从 120s 提到 600s，避免每次都付进程启动。
+
 离线验收（`tools\stop-notify-test.ps1`）：
 
 | 用例 | 结果 |
@@ -690,6 +695,7 @@ COM 激活器时，AUMID 的 `CustomActivator` 会把**所有**点击（含正�
 | 真实协议 `zcode-approval-float://open?open=1&session=…` | `focus.log: focused ok=true`，无残留 action |
 | 隐藏窗口（模拟托盘）+ 激活器 `-SelfTestOpen` | 前置前 `vis=false`，前置后 `vis=true` 且为前台，`ok=true` |
 | 最小化 + 激活器 `-SelfTestOpen` | 前置前 `min=true fg=false`，前置后 `min=false fg=true`，`ok=true` |
+| 提窗口耗时 | 激活器原生实现：热态 **32ms**、含冷启动 **109ms**（此前走 PowerShell，用户能感到延迟） |
 
 踩到的坑：`ConvertFrom-ZafActionUrl` 原来只认 `allow/allow-session/reject/reply` 四个 host，
 `open` 直接返回 `$null`，于是正文点击既没被消费、hook 还要等满 `replyWaitMs`；而测试脚本
@@ -747,9 +753,12 @@ COM 激活器时，AUMID 的 `CustomActivator` 会把**所有**点击（含正�
 16b. **注册了 `CustomActivator` 后，Toast 的所有激活都会送到激活器**，包括点正文（launch）。
    协议 handler 不会执行，所以任何"点通知要做什么"的逻辑都必须同时在激活器里实现一遍，
    否则现象是"点击有反应（动作文件写了）但界面没动"（2026-12-05 实际踩到）。
-16c. **隐藏窗口的前台判定不可信**：窗口 `WS_VISIBLE` 为假时 `GetForegroundWindow` 仍可能返回它，
-   于是 `SetForegroundWindow` 返回成功、检查也通过，但用户什么也看不到。判定要"可见 && 前台"，
-   并且用 `SW_SHOW` → `SetWindowPos(SWP_SHOWWINDOW)` 两级把窗口真正显示出来。
+16c. **隐藏窗口和最小化窗口的前台判定都不可信**：`GetForegroundWindow` 会返回它们，
+`SetForegroundWindow` 也报成功。另外 `IsWindowVisible` 对**最小化**窗口返回 true，
+所以"不可见才恢复"的写法会漏掉最小化这种情况。判定必须是
+"可见 && 非最小化 && 前台"，恢复顺序必须"先看 `IsIconic`，再看可见性"。
+16d. **不要为了置顶窗口起 PowerShell**。`powershell.exe` 冷启动 500ms+，用户能感觉到；
+能用原生 C++ 就在激活器里直接做（本项目实测 32ms）。
 
 ### 8.4 诊断类
 
@@ -921,3 +930,4 @@ COM 激活器时，AUMID 的 `CustomActivator` 会把**所有**点击（含正�
 | 12-02 16:43 | 真机报障排查：审批无声是缺省 `native`（已切 `toast`）；完成通知缺按钮是 `reply` 默认关（已开，三按钮 + 内嵌输入离线 PASS）；修 `stop-notify-test` 的 `-ReplyIndex` 期望值需手填 `-ExpectText` 的误报 |
 | 12-02 17:10 | 发布准备：脱敏（用户名/本机路径）、删 `toast-reaper` 死代码、README 补「启用审批浮窗」、加 MIT 许可并注明图标来源；`main` ff 到分支最新，建 `publish` 孤儿单提交 |
 | 12-05 13:50 | 0.2.1：通知中间按钮改为「知道了」（`ack`，点了不发消息）；点通知正文恢复并前置 ZCode 窗口，同时释放等待中的 hook。新增 `focus-window.ps1`，handler VBS 加 `open=1` 分支；修 `ConvertFrom-ZafActionUrl` 不认 `open` 导致点击不被消费的 bug，测试脚本加 ack/open 用例并禁止"空 stdout 即通过" |
+| 12-05 14:18 | 修提窗口三连坑：正文点击实际进激活器（不是 VBS）、隐藏窗口的假前台、最小化窗口 `IsWindowVisible` 仍为 true；并把提窗口改到激活器里原生实现（32ms，原来起 PowerShell 要 500ms+），保活 120s→600s |

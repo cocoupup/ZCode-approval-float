@@ -39,7 +39,10 @@ const CLSID kClsid = {
 
 const wchar_t kProtocolPrefix[] = L"zcode-approval-float://";
 const wchar_t kInputKey[] = L"reply";
-const DWORD kDefaultIdleMs = 120000;
+// Kept alive between activations so a click does not pay for a process start.
+// The server is idle otherwise; 10 minutes covers a normal work session while
+// still letting the process go away when the machine is idle.
+const DWORD kDefaultIdleMs = 600000;
 
 std::wstring g_dataDir;
 std::wstring g_actionsDir;
@@ -150,17 +153,94 @@ std::wstring QueryParam(const std::wstring& uri, const wchar_t* name) {
 // With a CustomActivator registered, the shell routes *every* toast activation
 // here - including a click on the notification body. The body carries
 // launch="...://open?open=1&session=...", and that click must raise the ZCode
-// window, which the protocol handler cannot do because it never runs. So the
-// activator starts the same focus script the VBS handler would have started.
-void LaunchFocusWindow(const std::wstring& uri) {
-  std::wstring script = g_dataDir + L"\\focus-window.ps1";
-  if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    Log(L"focus: script missing");
-    return;
-  }
+// window, which the protocol handler cannot do because it never runs.
+//
+// Raising happens here, natively, rather than by starting a helper: spawning
+// powershell.exe costs several hundred milliseconds, and that was the visible
+// delay between the click and the window coming back. focus-window.ps1 stays
+// in the repo for the VBS path used when no activator is registered.
+bool IsZCodeProcess(HWND hwnd) {
+  DWORD processId = 0;
+  GetWindowThreadProcessId(hwnd, &processId);
+  if (processId == 0) return false;
 
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+  if (process == nullptr) return false;
+
+  wchar_t path[MAX_PATH * 2] = {};
+  DWORD size = static_cast<DWORD>(sizeof(path) / sizeof(path[0]));
+  bool ok = QueryFullProcessImageNameW(process, 0, path, &size) != FALSE;
+  CloseHandle(process);
+  if (!ok) return false;
+
+  std::wstring full(path);
+  size_t slash = full.find_last_of(L"\\/");
+  std::wstring exe = (slash == std::wstring::npos) ? full : full.substr(slash + 1);
+  return _wcsicmp(exe.c_str(), L"ZCode.exe") == 0;
+}
+
+struct WindowSearch {
+  HWND visible = nullptr;
+  HWND any = nullptr;
+};
+
+BOOL CALLBACK CollectZCodeWindows(HWND hwnd, LPARAM param) {
+  WindowSearch* search = reinterpret_cast<WindowSearch*>(param);
+  wchar_t cls[64] = {};
+  GetClassNameW(hwnd, cls, 64);
+  if (lstrcmpiW(cls, L"Chrome_WidgetWin_1") != 0) return TRUE;
+  if (GetWindowTextLengthW(hwnd) == 0) return TRUE;
+  if (!IsZCodeProcess(hwnd)) return TRUE;
+
+  if (search->any == nullptr) search->any = hwnd;
+  if (IsWindowVisible(hwnd) && search->visible == nullptr) search->visible = hwnd;
+  return TRUE;
+}
+
+// Visible AND not minimized AND foreground. A minimized or hidden window is
+// still "visible" to IsWindowVisible and can still be the foreground window,
+// so those two checks alone report success while nothing changed on screen.
+bool IsRaised(HWND hwnd) {
+  return IsWindowVisible(hwnd) != FALSE && IsIconic(hwnd) == FALSE &&
+         GetForegroundWindow() == hwnd;
+}
+
+bool WaitRaised(HWND hwnd, DWORD timeoutMs) {
+  DWORD waited = 0;
+  while (waited < timeoutMs) {
+    if (IsRaised(hwnd)) return true;
+    Sleep(30);
+    waited += 30;
+  }
+  return IsRaised(hwnd);
+}
+
+void AppendFocusLog(bool ok, const std::wstring& session, HWND hwnd) {
+  std::wstring path = g_dataDir + L"\\focus.log";
+  SYSTEMTIME now;
+  GetLocalTime(&now);
+  wchar_t stamp[64] = {};
+  swprintf_s(stamp, L"%04u-%02u-%02uT%02u:%02u:%02u.%03u",
+             now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
+             now.wSecond, now.wMilliseconds);
+  std::wstring line = std::wstring(L"{\"ts\":\"") + stamp +
+                      L"\",\"event\":\"focused\",\"source\":\"native\",\"ok\":" +
+                      (ok ? L"true" : L"false") + L",\"hwnd\":" +
+                      std::to_wstring(reinterpret_cast<intptr_t>(hwnd)) +
+                      L",\"session\":\"" + session + L"\"}\r\n";
+  std::string body = Utf8(line);
+  HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return;
+  DWORD written = 0;
+  WriteFile(file, body.data(), static_cast<DWORD>(body.size()), &written, nullptr);
+  CloseHandle(file);
+}
+
+void FocusZCodeWindow(const std::wstring& uri) {
   // Session ids are {A-Z a-z 0-9 - _}; anything else is dropped so the value
-  // cannot break out of the quoted command line.
+  // cannot break the log line.
   std::wstring session;
   std::wstring raw = QueryParam(uri, L"session");
   for (size_t i = 0; i < raw.size(); ++i) {
@@ -170,35 +250,75 @@ void LaunchFocusWindow(const std::wstring& uri) {
     if (safe) session.push_back(ch);
   }
 
-  wchar_t systemDir[MAX_PATH] = {};
-  if (GetSystemDirectoryW(systemDir, MAX_PATH) == 0) {
-    Log(L"focus: GetSystemDirectory failed");
+  WindowSearch search;
+  EnumWindows(CollectZCodeWindows, reinterpret_cast<LPARAM>(&search));
+  HWND target = search.visible != nullptr ? search.visible : search.any;
+  if (target == nullptr) {
+    Log(L"focus: no zcode window");
+    AppendFocusLog(false, session, nullptr);
     return;
   }
-  std::wstring command = L"\"" + std::wstring(systemDir) +
-                         L"\\WindowsPowerShell\\v1.0\\powershell.exe\""
-                         L" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden"
-                         L" -File \"" + script + L"\" -DataDir \"" + g_dataDir + L"\"";
-  if (!session.empty()) command += L" -SessionId \"" + session + L"\"";
 
-  STARTUPINFOW startInfo = {};
-  startInfo.cb = sizeof(startInfo);
-  startInfo.dwFlags = STARTF_USESHOWWINDOW;
-  startInfo.wShowWindow = SW_HIDE;
-  PROCESS_INFORMATION processInfo = {};
-  std::wstring mutableCommand = command;
-  if (!CreateProcessW(nullptr, &mutableCommand[0], nullptr, nullptr, FALSE,
-                      CREATE_NO_WINDOW, nullptr, nullptr, &startInfo,
-                      &processInfo)) {
-    Log(L"focus: CreateProcess failed err=" + std::to_wstring(GetLastError()));
-    return;
+  DWORD started = GetTickCount();
+
+  if (IsIconic(target)) {
+    ShowWindow(target, SW_RESTORE);
+    // Poll instead of a fixed sleep: restoring usually lands in 10-30 ms, and
+    // the click-to-window delay is the whole point here.
+    for (int waited = 0; waited < 200 && IsIconic(target); waited += 10) Sleep(10);
   }
-  CloseHandle(processInfo.hThread);
-  CloseHandle(processInfo.hProcess);
-  Log(L"focus: launched session=" + session);
+  if (!IsWindowVisible(target)) {
+    ShowWindow(target, SW_SHOW);
+    for (int waited = 0; waited < 100 && !IsWindowVisible(target); waited += 10) Sleep(10);
+    if (!IsWindowVisible(target)) {
+      SetWindowPos(target, HWND_TOP, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+      for (int waited = 0; waited < 100 && !IsWindowVisible(target); waited += 10) Sleep(10);
+    }
+  }
+  // Top of the non-topmost band: a fullscreen video stays painted above us
+  // otherwise, even after the foreground moved.
+  SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+
+  bool raised = false;
+  SetForegroundWindow(target);
+  raised = WaitRaised(target, 300);
+
+  if (!raised) {
+    // A synthetic ALT tap releases the foreground lock.
+    keybd_event(VK_MENU, 0, 0, 0);
+    Sleep(20);
+    keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
+    SetForegroundWindow(target);
+    raised = WaitRaised(target, 300);
+  }
+
+  if (!raised) {
+    DWORD foregroundPid = 0;
+    HWND foreground = GetForegroundWindow();
+    DWORD foregroundThread = GetWindowThreadProcessId(foreground, &foregroundPid);
+    DWORD selfThread = GetCurrentThreadId();
+    if (foregroundThread != 0 && foregroundThread != selfThread) {
+      AttachThreadInput(foregroundThread, selfThread, TRUE);
+      BringWindowToTop(target);
+      SetForegroundWindow(target);
+      AttachThreadInput(foregroundThread, selfThread, FALSE);
+      raised = WaitRaised(target, 300);
+    }
+  }
+
+  if (!raised) {
+    SwitchToThisWindow(target, TRUE);
+    raised = WaitRaised(target, 500);
+  }
+
+  AppendFocusLog(raised, session, target);
+  Log(L"focus: " + std::wstring(raised ? L"raised" : L"failed") + L" in " +
+      std::to_wstring(GetTickCount() - started) + L"ms session=" + session);
 }
 
-bool RecordAction(const std::wstring& uri) {  if (uri.empty()) {
+bool RecordAction(const std::wstring& uri) {
+  if (uri.empty()) {
     Log(L"activate: empty uri");
     return false;
   }
@@ -272,7 +392,7 @@ class Callback final : public INotificationActivationCallback {
     UNREFERENCED_PARAMETER(appUserModelId);
     Log(L"activate inputs=" + std::to_wstring(count));
     std::wstring uri = BuildUri(invokedArgs, data, count);
-    if (uri.find(L"open=1") != std::wstring::npos) LaunchFocusWindow(uri);
+    if (uri.find(L"open=1") != std::wstring::npos) FocusZCodeWindow(uri);
     if (!RecordAction(uri)) {
       return E_UNEXPECTED;
     }
@@ -351,7 +471,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // Mirrors Activate() for a body click, without COM: focus, then record.
     std::wstring uri = selfTestOpen;
     if (uri.rfind(kProtocolPrefix, 0) != 0) uri = std::wstring(kProtocolPrefix) + uri;
-    LaunchFocusWindow(uri);
+    FocusZCodeWindow(uri);
     RecordAction(uri);
     return 0;
   }
