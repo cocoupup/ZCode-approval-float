@@ -10,12 +10,15 @@ Desktop.ini
 # 本地配置与密钥：这个仓库永远不需要提交这些
 .env
 .env.*
+*.env
 *.key
 *.pem
 *.pfx
 secrets.json
 config.local.json
 credentials.json
+*_token.txt
+*-token.txt
 
 # 构建中间产物
 *.obj
