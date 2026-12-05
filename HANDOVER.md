@@ -1,7 +1,8 @@
 # ZCode 审批浮窗 — 交接文档
 
-> 更新时间：2026-12-02 17:05 ｜ 位置：仓库根目录
-> ｜ 分支：`feat/p2a-stop-notify`（发布用快照见本地 `publish` 分支，单提交无历史）
+> 更新时间：2026-12-05 14:30 ｜ 位置：仓库根目录
+> ｜ 分支：`feat/p2a-stop-notify`（开发，含完整历史）；`publish` 与它同树，已推送
+> GitHub `main`（`https://github.com/cocoupup/ZCode-approval-float`）
 >
 > 参照实现：一份 DeepSeek Harness 版审批浮窗（本地项目，未随本仓库发布）。
 > **本项目代码与文档独立维护**，只借鉴它的 Toast 结构与踩坑结论，不改动它的任何文件。
@@ -16,13 +17,15 @@
 **做什么**：ZCode 在前台时，审批交还它的原生卡；被遮住、最小化或收进托盘时，
 审批变成一条带三个按钮的 Windows Toast。主会话跑完一轮时，若用户不在 ZCode 前，
 再弹一条完成通知：可以直接在通知里输入下一轮指令（点「发送」就续跑），也可以点
-固定按钮，或点「回复…」弹小窗。
+固定按钮（继续 / 知道了 / 重做），或点「回复…」弹小窗；点通知正文会把 ZCode 窗口
+还原并提到前台。
 
 **怎么做**：纯插件，只用 `PermissionRequest` 和 `Stop` 两个 hook，**不需要任何宿主补丁**，
 不受 ZCode 升级影响。通知在 Windows 里注册的应用名是 **ZCode-Toast**（AUMID
 `zcode-approval-float`），与 ZCode 自己的通知（`dev.zcode.app`）是两条独立通道。
-唯一需要编译的部件是通知内输入用的 COM 激活器（`activator\ZafToastActivator.cpp`，
-注册时用本机 MSVC 编译；没有工具链时自动退回「回复…」弹窗）。
+唯一需要编译的部件是 COM 激活器（`activator\ZafToastActivator.cpp`，注册时用本机 MSVC
+编译）：它既提供 Toast 内输入，也负责"点正文提窗口"——注册了 `CustomActivator` 后，
+所有 Toast 激活都由它接走。没有工具链时自动退回「回复…」弹窗，提窗口改由协议 handler 做。
 
 **现在能用到什么程度**
 
@@ -35,8 +38,10 @@
 | 审批：hook 被 ZCode 杀死后自动撤窗 | ✅ 真机（树杀，2 秒内） |
 | 审批：超过 5 分钟的长等待 | ✅ 真机：330 秒后点 Toast 正常结算，旧 300 秒上限已消失 |
 | 通知：一轮结束弹完成通知（仅 ZCode 不在前台时） | ✅ 真机，门控双向验过 |
+| 通知按钮：继续 / 知道了 / 重做 | ✅ 离线全通；「知道了」只关窗、不带回复 |
 | 快捷回复：固定按钮 / 「回复…」弹窗 → 会话续跑 | ✅ 真机（两条路径都验过） |
 | 快捷回复：通知内直接输入（真 Toast 输入框） | ✅ 真机：输入「测试」→ `decision:"block"` |
+| 点正文：还原 + 前置 ZCode 窗口 | ✅ 离线（托盘 / 最小化两种起点）；原生实现 32ms |
 | 卸载：注册表 / 协议 / 看护任务 / 运行时文件全清 | ✅ 真机 `leftovers=0`，重装自动重建 |
 | 图标：Toast 头部显示 ZCode 的 Z | ✅ 真机截图；旧安装自动删键重建 |
 
@@ -47,6 +52,9 @@ powershell -NoProfile -File tools\control.ps1 -Status                    # 探�
 powershell -NoProfile -File tools\foreground-test.ps1                    # 前台判定
 powershell -NoProfile -File tools\probe-toast-test.ps1 -Action allow     # 审批完整链路
 powershell -NoProfile -File tools\stop-notify-test.ps1 -Action dry       # 通知（走门控）
+powershell -NoProfile -File tools\stop-notify-test.ps1 -Action reply -ReplyIndex 0   # 「继续」
+powershell -NoProfile -File tools\stop-notify-test.ps1 -Action ack -ReplyIndex 1     # 「知道了」
+powershell -NoProfile -File tools\stop-notify-test.ps1 -Action open      # 点正文
 powershell -NoProfile -File tools\stop-notify-test.ps1 -Action inline    # 内嵌输入全链路
 powershell -NoProfile -File tools\toast-test.ps1 -Action audit           # 注册/任务/文件残留
 ```
@@ -56,8 +64,9 @@ powershell -NoProfile -File tools\toast-test.ps1 -Action audit           # 注�
 ```text
 plugins\zcode-approval-float\hooks\permission-probe.ps1   # 审批 hook 入口，7 种模式
 plugins\zcode-approval-float\hooks\stop-notify.ps1        # 完成通知 + 快捷回复
+plugins\zcode-approval-float\activator\ZafToastActivator.cpp # COM 激活器源：Toast 内输入 + 点正文提窗口
 plugins\zcode-approval-float\hooks\reply-input.ps1        # 「回复…」弹出的小输入框
-plugins\zcode-approval-float\hooks\focus-window.ps1       # 点通知正文 → 恢复并前置 ZCode 窗口
+plugins\zcode-approval-float\hooks\focus-window.ps1       # 点正文提窗口（无激活器时的回退路径）
 plugins\zcode-approval-float\hooks\foreground.ps1         # 前台判定（纯库）
 plugins\zcode-approval-float\hooks\toast-engine.ps1       # Toast / 注册 / 决策会合（纯库）
 plugins\zcode-approval-float\hooks\toast-sweeper.ps1      # 孤儿 Toast 看护（任务计划宿主）
@@ -74,6 +83,7 @@ tools\                                                    # 验证、卸载、�
   「允许一次」「本会话允许」「拒绝」。
 - 外部不可用或异常 → 回退原生，绝不阻断用户。
 - 主会话一轮结束、且 ZCode 不在前台 → 完成通知；可配置成带回复按钮，点击后会话续跑。
+- 点通知正文 → 把 ZCode 窗口还原并提到前台（不切到具体会话，见 §9）。
 - **非目标**：不修改 ZCode 自身文件；不接管 `yolo`/全自动模式（该模式不产生审批请求）。
 
 ---
@@ -184,11 +194,16 @@ function DTt(e){
 
 【通知与回复】Stop
 hook 读 stdin → 门控（ZCode 在前台就退出）→ 投递通知
-   ├ 普通通知：无按钮、无 launch，投完即退
+   ├ 普通通知：无按钮，正文带 launch=…open=1&session=<id>，投完即退
    └ reply 开启：带按钮，等 replyWaitMs
-        ├ 固定按钮 → actions 文件带 &r=N → 映射回文案
+        ├ 固定按钮 → actions 文件带 &r=N → 映射回文案（ack 条目不产生回复）
         ├ 「回复…」→ handler 拉起 reply-input.ps1 → 弹窗 → 写 &reply=<文本>
         └ 拿到文本 → stdout 输出 {"decision":"block","reason":文本} → 会话续跑
+
+【点正文】launch=…open=1
+  注册了激活器（默认）→ AUMID 的 CustomActivator 接走：原生还原+前置窗口，
+                        并写 actions 文件释放等待中的 hook
+  没有激活器         → 协议 handler 的 open=1 分支 → focus-window.ps1 → 同上
 ```
 
 ### 3.2 文件与运行时数据
@@ -383,9 +398,9 @@ powershell -NoProfile -File tools\control.ps1 -Mode toast -WaitMs 360000
 
 ```powershell
 # 1) 同步安装副本（ZCode 跑的是 cache 里的那份；assets 也要一起同步）
-#    路径里的版本号跟着「当前已安装版本」走，现在是 0.2.0
+#    路径里的版本号跟着「当前已安装版本」走，现在是 0.2.1
 cp -r plugins\zcode-approval-float\* `
-   $env:USERPROFILE\.zcode\cli\plugins\cache\dev-zcode-approval-float\zcode-approval-float\0.2.0\
+   $env:USERPROFILE\.zcode\cli\plugins\cache\dev-zcode-approval-float\zcode-approval-float\0.2.1\
 
 # 2) 改了协议 handler（VBS）、DisplayName、图标或激活器源码要重新注册
 #    （激活器源码变新会自动重编，约 5 秒；没装 MSVC 会跳过并把内嵌输入降级成弹窗）
@@ -450,7 +465,9 @@ powershell -NoProfile -File tools\probe-toast-test.ps1 -Action allow # 点击 �
 # 通知
 powershell -NoProfile -File tools\stop-notify-test.ps1 -Action dry              # 走门控，只打印
 powershell -NoProfile -File tools\stop-notify-test.ps1 -Action show             # 真弹一条
-powershell -NoProfile -File tools\stop-notify-test.ps1 -Action reply -ReplyIndex 1
+powershell -NoProfile -File tools\stop-notify-test.ps1 -Action reply -ReplyIndex 0  # 「继续」
+powershell -NoProfile -File tools\stop-notify-test.ps1 -Action ack   -ReplyIndex 1  # 「知道了」
+powershell -NoProfile -File tools\stop-notify-test.ps1 -Action open             # 点正文（提窗口）
 powershell -NoProfile -File tools\stop-notify-test.ps1 -Action inline           # 内嵌输入全链路
 
 # 卸载（audit 只读；uninstall 先 -DryRun 看清单，见 §5.4）
@@ -461,6 +478,12 @@ powershell -NoProfile -File tools\toast-test.ps1 -Action uninstall -DryRun
 `probe-toast-test.ps1` 以样例输入启动 `-Mode toast -ForceToast`，等探针发布 token，
 再用真实协议 `zcode-approval-float://allow?token=…` 模拟点击，最后校验 stdout。
 `stop-notify-test.ps1 -Action reply` 同理：投递带按钮的通知，然后模拟点击第 N 个按钮。
+
+`ack` / `open` 两个用例**必须看到对应日志事件**才算通过（`notify.log` 里的 `ack` /
+`opened`）——只检查 stdout 为空会把"hook 根本没收到点击、干等到超时"判成 PASS。
+
+`-Action open` 只验证 hook 侧（收到 `open` 动作、不产生决策、立刻退出），**不会**真的去点
+通知正文；提窗口本身要真机点一次，看 `focus.log` 的 `ok` 字段。
 
 ### 6.2 真机：审批
 
@@ -663,10 +686,10 @@ powershell -NoProfile -File tools\control.ps1 -Mode native   # 看完切回
 
 点**正文**（不是按钮）走 `zcode-approval-float://open?open=1&...`。**注意两个入口**：注册了
 COM 激活器时，AUMID 的 `CustomActivator` 会把**所有**点击（含正文）都送到激活器，协议 handler
-根本不会跑。所以激活器自己也调 `focus-window.ps1`，VBS 里的 `open=1` 分支只在没有激活器
-（未装 MSVC）时才是主路径。
+根本不会跑。所以提窗口有两处实现：激活器里的 `FocusZCodeWindow`（原生，主路径），以及
+`focus-window.ps1` + VBS 的 `open=1` 分支（只在没装 MSVC、没有激活器时才是主路径）。
 
-`focus-window.ps1` 负责把窗口弄回来看得见。三个坑串在一起，缺一个都会"日志成功但屏幕没变"：
+这两处逻辑必须保持一致，判定和顺序如下（三坑串在一起，缺一个都会"日志成功但屏幕没变"）：
 
 1. **最小化要先 `SW_RESTORE`**。`IsWindowVisible` 对最小化窗口返回 **true**，所以"不可见才恢复"的
    写法会直接跳过还原，窗口一直躺在 -32000，而 `SetForegroundWindow` 依然算成功。
@@ -702,8 +725,10 @@ PowerShell——`powershell.exe` 冷启动要 500ms 以上，用户能明显感�
 "stdout 为空即 PASS"会把这种超时判成通过。现在 host 白名单加了 `open`，并且 ack/open 用例
 改成必须看到对应的日志事件才算通过（§8.4-23 的同类"假通过"）。
 
-已知边界：ZCode 没有定位到单个会话的深链接，所以"跳转到对应会话"实际是**恢复主窗口**，
-会话 id 只记进 `focus.log`。要做真正的按会话定位，只能加 UI 自动化，代价与稳定性都不划算。
+已知边界：ZCode 没有定位到单个会话的深链接（`zcode://` 只支持 `workspace/open?path=`），
+所以"跳转到对应会话"实际是**恢复主窗口**（通常就是最后活跃的那个会话），会话 id 只记进
+`focus.log`。按会话定位的三条路都堵死：无深链、UIA 被 Chromium 关闭（只有 `Pane`、
+没有 `RenderWidgetHostHWND` 子窗口）、只剩模拟 `Ctrl+K` 打字（会抢用户键盘且易碎，未采用）。
 
 ---
 
@@ -803,16 +828,22 @@ PowerShell——`powershell.exe` 冷启动要 500ms 以上，用户能明显感�
   激活器）；没有时自动退回小弹窗（§7.7）。
 - `reply` 开启后，每轮结束最多延后 `replyWaitMs` 才算真正结束。点通知正文或「知道了」会
   立刻结束这次等待（§7.8）。
-- **正文点击只能回到 ZCode 主窗口，不能定位到具体会话**：ZCode 没有按会话跳转的深链接。
-  会话 id 记进 `focus.log`，等运行时提供深链接后只需改 `focus-window.ps1`。
+- **正文点击只能回到 ZCode 主窗口（通常就是最后活跃的那个会话），不能定位到某条会话**。
+  三条路都试过：`zcode://` 只注册了 `oauth/callback` 与 `workspace/open?path=<目录>`，
+  没有会话参数，主程序也不处理 `open-url`/`second-instance`；UI 自动化被 Chromium 关掉
+  （`FromHandle` 只给一个 `Pane`，也没有 `RenderWidgetHostHWND` 子窗口）；只剩模拟
+  `Ctrl+K` 命令中心再打字，脆弱且会与用户键盘抢输入，未采用。会话 id 目前只记进
+  `focus.log`。
 
 **未验证**
 
 1. 30 分钟级别的 UI 表现：会不会显示成卡死、点「停止」按钮会不会杀 hook。
-2. 多显示器 / 虚拟桌面下的 `GetForegroundWindow` 行为。
-3. 系统睡眠/唤醒：计时会被冻结，恢复时 deadline 可能集中触发。
-4. 计划任务被组策略禁止时的降级表现（会记 `watcher-task-error`，Toast 可能残留）。
-5. `reply` 常开后的体感：60 秒等待是否让人误以为会话卡住。
+2. 多显示器 / 虚拟桌面下的 `GetForegroundWindow` 行为（提窗口只在本机单屏验证过）。
+3. 全屏独占（D3D 全屏游戏 / 全屏视频）下提窗口：已加 `SetWindowPos(HWND_TOP)` 规避被盖住，
+   但只在普通窗口 + Edge 全屏视频的观察下确认过，没有系统验证。
+4. 系统睡眠/唤醒：计时会被冻结，恢复时 deadline 可能集中触发。
+5. 计划任务被组策略禁止时的降级表现（会记 `watcher-task-error`，Toast 可能残留）。
+6. `reply` 常开后的体感：60 秒等待是否让人误以为会话卡住（点正文可提前结束）。
 
 ---
 
@@ -833,11 +864,15 @@ PowerShell——`powershell.exe` 冷启动要 500ms 以上，用户能明显感�
 
 还剩：
 
-- **删掉旧 `0.1.0` 缓存目录**：0.2.0 已装好并核验（16:39），但当前会话的 hook 仍绑定
-  `0.1.0`，等新会话跑过一轮、确认 hook 从 0.2.0 加载后再删。
+- **删掉旧 `0.1.0` / `0.2.0` 缓存目录**（各约 170 KB）：已装并启用 `0.2.1`，三处副本一致；
+  但仍有会话可能绑着旧目录，等所有旧会话关掉、新会话确认从 `0.2.1` 加载后再删。
 
 - **`reply` 常开的体感观察**（§10.2）：本机已开 `reply:true / replyWaitMs:60000`，
-  每轮真结束时间最多延后 60 秒。观察几天再决定默认值。
+  每轮真结束时间最多延后 60 秒。观察几天再决定默认值；点正文可提前结束等待。
+
+- **会话级跳转**（§9 限制）：目前只能提到主窗口。若将来 ZCode 提供会话深链接，改
+  `activator\ZafToastActivator.cpp` 的 `FocusZCodeWindow`（没有激活器时改 `focus-window.ps1`）
+  即可，通知侧不用动。
 
 - **激活器必须配 background 激活才能拿到输入值**：Toast 输入框的值要求按钮带
   `activationType="background"` + `hint-inputId`，且 AUMID 的 `CustomActivator` 指向自己的
@@ -867,7 +902,7 @@ PowerShell——`powershell.exe` 冷启动要 500ms 以上，用户能明显感�
 
 ---
 
-## 11. 机器当前状态（2026-12-05 13:50）
+## 11. 机器当前状态（2026-12-05 14:30）
 
 | 项目 | 状态 |
 | --- | --- |
@@ -882,9 +917,9 @@ PowerShell——`powershell.exe` 冷启动要 500ms 以上，用户能明显感�
 | 运行时数据 | `pending\`、`actions\` 空；`approval-handler.vbs`（含 `open=1` 分支）、`reply-input.ps1`、`focus-window.ps1`、`watch.vbs`、`zcode-toast.ico`、`ZafToastActivator.exe` 在位 |
 | 注册表 | AUMID（含 `IconUri`）与 `zcode-approval-float://` 协议已注册（`toast-test.ps1 -Action status` → `registered True`） |
 | 图标 | `IconUri` → `%LOCALAPPDATA%\zcode-approval-float\zcode-toast.ico`，Toast 头部显示 Z（截图确认） |
-| 内嵌输入 | `CustomActivator` = `{7C3E1B42-…}`，`CLSID\{…}\LocalServer32` → 数据目录的 `ZafToastActivator.exe`（180 KB）；16:24 真人点「发送」验收通过 |
+| 激活器 | `CustomActivator` = `{7C3E1B42-…}`，`CLSID\{…}\LocalServer32` → 数据目录的 `ZafToastActivator.exe`（192 KB）。两份职责：Toast 内输入（§7.7），以及点正文时原生还原+前置窗口（§7.8，实测 32ms）；空转保活 600s |
 | 残留 | 无 COM activator 之外的实验项（Echo/对照 CLSID 已删）、无孤立 Toast、无插件 Start 菜单快捷方式、无 `tools\_tmp-*` |
-| git | `feat/p2a-stop-notify` = `main`；`publish` 为单提交发布快照（树与 feat 一致，无历史） |
+| git | `feat/p2a-stop-notify` 为开发分支；`publish` 与它同树，已推送 GitHub（远端 `main` = `b5ef15d`）。本地 `main` 落后，仅作开发指针 |
 | 卸载能力 | `-Action uninstall` / `-Action audit` 已真机验收，`leftovers=0`（含 CLSID、激活器、图标、日志） |
 
 两条值得记住的实机事实：
@@ -933,3 +968,5 @@ PowerShell——`powershell.exe` 冷启动要 500ms 以上，用户能明显感�
 | 12-02 17:10 | 发布准备：脱敏（用户名/本机路径）、删 `toast-reaper` 死代码、README 补「启用审批浮窗」、加 MIT 许可并注明图标来源；`main` ff 到分支最新，建 `publish` 孤儿单提交 |
 | 12-05 13:50 | 0.2.1：通知中间按钮改为「知道了」（`ack`，点了不发消息）；点通知正文恢复并前置 ZCode 窗口，同时释放等待中的 hook。新增 `focus-window.ps1`，handler VBS 加 `open=1` 分支；修 `ConvertFrom-ZafActionUrl` 不认 `open` 导致点击不被消费的 bug，测试脚本加 ack/open 用例并禁止"空 stdout 即通过" |
 | 12-05 14:18 | 修提窗口三连坑：正文点击实际进激活器（不是 VBS）、隐藏窗口的假前台、最小化窗口 `IsWindowVisible` 仍为 true；并把提窗口改到激活器里原生实现（32ms，原来起 PowerShell 要 500ms+），保活 120s→600s |
+| 12-05 14:25 | 脱敏后推送 GitHub：远端 `main` = `e03b69f`（含 `.gitignore` 密钥防护），`plugin.json` / `marketplace.json` 均为 `0.2.1` |
+| 12-05 14:30 | 发现界面重装生成的 `0.2.1` 副本是修复前的旧文件，已同步工程源与市场快照并重新注册（否则新会话会加载旧逻辑）；本交接文档按最终状态整体校准（§0 速览、§3.1 数据流、§6.1 用例、§9 限制、§10 下一步、§11 状态） |
