@@ -859,8 +859,10 @@ PowerShell——`powershell.exe` 冷启动要 500ms 以上，用户能明显感�
 - 代码 MIT（`LICENSE`）；`assets\zcode-toast.ico` 派生自 ZCode 应用图标，仅作来源标识，
   README 已注明不在 MIT 范围内、收到异议即换图。
 - 远程：`https://github.com/cocoupup/ZCode-approval-float`（公开）。远端 `main` = `publish`
-  的单提交快照；后续更新在 `publish` 上追加提交再 push，**不要重建孤儿提交**（否则要 force）。
-  本地 `main` 是带历史的开发指针，别强推它。
+  分支的历史（孤儿快照 + 后续提交），推送用 `git push origin publish:main`，**不要重建孤儿
+  提交**（否则要 force）。本地 `main` 是带历史的开发指针，别强推它。
+- 推送前跑一遍脱敏：密钥格式、`api_key/secret/password`、本机路径、会话 id、私人项目名；
+  `.gitignore` 已覆盖 `.env*` / `*.key` / `*.pem` / `secrets.json` 等。
 - 本机没有 `gh`。建议开 Issue 跟踪 §9 的未验证项。
 
 ---
@@ -871,7 +873,7 @@ PowerShell——`powershell.exe` 冷启动要 500ms 以上，用户能明显感�
 | --- | --- |
 | ZCode | 运行中（`zcode.cjs` 构建 2026-11-30 21:30，即 §2 前提所用运行时） |
 | 插件 | `zcode-approval-float@dev-zcode-approval-float` 已安装并启用 |
-| 版本 | 工程源与市场快照 = `0.2.1`；**已装副本仍在 `0.2.0` 目录**（文件已手工同步到 0.2.1 内容，只差 plugin.json 的版本号），界面重装后才会落到 `0.2.1`。旧 `0.1.0` / `0.2.0` 目录暂留 |
+| 版本 | 已装并启用 `0.2.1`（`installed_plugins.json` 的 `installPath` 指向 `…\0.2.1`）；工程源、市场快照、`0.2.1` 副本三处哈希一致。旧 `0.1.0` / `0.2.0` 目录暂留（各 ~170 KB，当前会话可能仍绑着 `0.2.0`，删了会让该会话的 hook 找不到脚本） |
 | `hooks.json` | `PermissionRequest` 1800000 + `Stop` 90000 |
 | 探针模式 | `mode.json` = `{"mode":"toast","waitMs":1800000}`（16:43 真机启用；前台仍交还原生卡） |
 | 通知 | `notify.json`：`reply:true`、`replyWaitMs:60000`、`replyInput:true`，按钮为**继续 / 知道了(ack) / 重做** + 「回复…」；点正文把 ZCode 前置 |
