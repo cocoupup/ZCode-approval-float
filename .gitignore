@@ -6,3 +6,17 @@ Desktop.ini
 # 日志与临时产物（运行数据本应在 %LOCALAPPDATA%\zcode-approval-float）
 *.log
 *.tmp
+
+# 本地配置与密钥：这个仓库永远不需要提交这些
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+secrets.json
+config.local.json
+credentials.json
+
+# 构建中间产物
+*.obj
+build-activator.cmd
